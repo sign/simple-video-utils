@@ -200,6 +200,11 @@ def _write_clip(video: Video, track: av.VideoStream, clip: ChapterClip, frames: 
             padding.append(graph.add("format", "yuv444p16le"))
         padding.append(graph.add("pad", f"{max(x1 - x0, right) + x}:{max(y1 - y0, bottom) + y}:{x}:{y}:black"))
     width, height = clip.size
+    # each size needs its own encoder: an H.264 keyframe carries the dimensions. legacy codecs
+    # (e.g. svq1's yuv410p) decode to pixel formats libx264 refuses, so fall back to yuv420p
+    encoder = av.CodecContext.create("libx264", "w")
+    supported_pix_fmts = {fmt.name for fmt in (encoder.codec.video_formats or ())}
+    target_pix_fmt = source.pix_fmt if source.pix_fmt in supported_pix_fmts else "yuv420p"
     graph.link_nodes(
         graph.add_buffer(template=source),
         # turned in the decoded format, which FFmpeg would otherwise convert whole for the padding first
@@ -209,13 +214,11 @@ def _write_clip(video: Video, track: av.VideoStream, clip: ChapterClip, frames: 
         graph.add("crop", f"{right - left}:{bottom - top}:{left + x}:{top + y}:exact=1"),
         # no implicit matrix or range conversion
         graph.add("scale", f"{width}:{height}:out_color_matrix={context.colorspace}:out_range={context.color_range}"),
-        graph.add("format", source.pix_fmt),
+        graph.add("format", target_pix_fmt),
         graph.add("buffersink"),
     )
     graph.configure()
-    # each size needs its own encoder: an H.264 keyframe carries the dimensions
-    encoder = av.CodecContext.create("libx264", "w")
-    encoder.width, encoder.height, encoder.pix_fmt = width, height, source.pix_fmt
+    encoder.width, encoder.height, encoder.pix_fmt = width, height, target_pix_fmt
     encoder.color_range, encoder.colorspace = context.color_range, context.colorspace
     encoder.color_primaries, encoder.color_trc = context.color_primaries, context.color_trc
     encoder.time_base, encoder.framerate = 1 / rate, rate

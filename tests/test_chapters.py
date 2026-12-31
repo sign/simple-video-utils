@@ -194,3 +194,23 @@ def test_a_write_the_device_refuses_leaves_no_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="No space left"):
         write(tmp_path, EXAMPLE, [ChapterClip(0, 4, (0, 0, 16, 16))])
     assert not list(tmp_path.iterdir())
+
+
+def test_a_source_with_an_unsupported_pixel_format_falls_back_to_yuv420p(tmp_path):
+    # legacy codecs like svq1 decode to yuv410p, which libx264 rejects
+    source = tmp_path / "svq1.mov"
+    with av.open(str(source), mode="w") as container:
+        stream = container.add_stream("svq1", rate=10)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv410p"
+        for i in range(4):
+            frame = av.VideoFrame.from_ndarray(np.full((48, 64, 3), i * 40, dtype=np.uint8), format="rgb24")
+            for packet in stream.encode(frame.reformat(format="yuv410p")):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    out, written = write(tmp_path, source, [ChapterClip(0, 4, (0, 0, 64, 48))])
+    assert len(written) == 1
+    with av.open(str(out)) as container:
+        assert container.streams.video[0].pix_fmt == "yuv420p"
+    with Video(out) as video:
+        assert len(video.read().frames) == 4
